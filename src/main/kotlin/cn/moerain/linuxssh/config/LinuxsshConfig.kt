@@ -11,9 +11,9 @@ object LinuxsshConfig {
     var deleteHostFingerprint: Boolean = false
     
     // SSH Key Management options
-    var preferKeyAuthentication: Boolean = true
     var enableKeyGeneration: Boolean = true
     var showPublicKeyPassword: Boolean = false
+    var useLocalSshKeys: Boolean = true
 
     private val configFile = FabricLoader.getInstance().configDir.resolve("linuxssh.cfg").toFile()
     private val gson = GsonBuilder().setPrettyPrinting().create()
@@ -23,9 +23,11 @@ object LinuxsshConfig {
      */
     private data class ConfigData(
         val deleteHostFingerprint: Boolean,
-        val preferKeyAuthentication: Boolean,
         val enableKeyGeneration: Boolean,
-        val showPublicKeyPassword: Boolean
+        val showPublicKeyPassword: Boolean,
+        // Nullable so configuration files written by older versions keep the
+        // default value for options they do not contain.
+        val useLocalSshKeys: Boolean? = null
     )
 
     /**
@@ -39,9 +41,9 @@ object LinuxsshConfig {
                 val loaded = gson.fromJson(reader, ConfigData::class.java)
                 if (loaded != null) {
                     deleteHostFingerprint = loaded.deleteHostFingerprint
-                    preferKeyAuthentication = loaded.preferKeyAuthentication
                     enableKeyGeneration = loaded.enableKeyGeneration
                     showPublicKeyPassword = loaded.showPublicKeyPassword
+                    loaded.useLocalSshKeys?.let { useLocalSshKeys = it }
                 }
             }
         } catch (e: Exception) {
@@ -61,9 +63,9 @@ object LinuxsshConfig {
             
             val data = ConfigData(
                 deleteHostFingerprint,
-                preferKeyAuthentication,
                 enableKeyGeneration,
-                showPublicKeyPassword
+                showPublicKeyPassword,
+                useLocalSshKeys
             )
             
             configFile.bufferedWriter().use { writer ->

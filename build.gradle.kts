@@ -78,9 +78,9 @@ dependencies {
     
     implementation("net.fabricmc:fabric-loader:${project.property("loader_version")}")
     implementation("net.fabricmc:fabric-language-kotlin:${project.property("kotlin_loader_version")}")
-    implementation("com.jcraft:jsch:0.1.55")
+    implementation("com.github.mwiede:jsch:0.2.17")
     implementation("org.lwjgl:lwjgl-glfw:3.2.3")
-    include("com.jcraft:jsch:0.1.55")
+    include("com.github.mwiede:jsch:0.2.17")
     implementation("net.fabricmc.fabric-api:fabric-api:${project.property("fabric_version")}") {
         exclude(group = "net.fabricmc.fabric-api", module = "fabric-renderer-api-v1")
     }

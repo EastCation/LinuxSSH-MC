@@ -12,12 +12,12 @@ import net.minecraft.server.commands.ServerPackCommand
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
-import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.UserInfo
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.KeyPair
 import cn.moerain.linuxssh.config.LinuxsshConfig
+import cn.moerain.linuxssh.ssh.SshKeyManager
 import cn.moerain.linuxssh.util.ColorUtil
 import java.io.BufferedReader
 import java.io.File
@@ -25,6 +25,7 @@ import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.util.*
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class Linuxssh : ModInitializer {
     // Map to store active SSH sessions for players
@@ -39,17 +40,16 @@ class Linuxssh : ModInitializer {
     // Map to store pending fingerprint confirmations for players
     private val pendingFingerprints = mutableMapOf<UUID, (Boolean) -> Unit>()
 
-    // Directory to store SSH keys
-    private val sshKeysDir = File("config/linuxssh/keys")
+    // Map to store pending key passphrases for players
+    private val pendingPassphrases = mutableMapOf<UUID, (String) -> Unit>()
 
     // Directory to store known hosts
     private val knownHostsFile = File("config/linuxssh/known_hosts")
 
     override fun onInitialize() {
-        // Create SSH keys directory if it doesn't exist
-        if (!sshKeysDir.exists()) {
-            sshKeysDir.mkdirs()
-        }
+        // Create SSH key directories if they don't exist
+        SshKeyManager.keyRoot()
+        SshKeyManager.sharedKeyDir()
 
         // Create parent directory for known_hosts if it doesn't exist
         if (!knownHostsFile.parentFile.exists()) {
@@ -72,32 +72,89 @@ class Linuxssh : ModInitializer {
         */
     }
     
+    private data class SshTarget(val username: String, val host: String, val port: Int)
+
+    private fun parseSshTarget(input: String): SshTarget? {
+        var trimmed = input.trim()
+
+        // Also accept "user@host 2222" and "user@host -p 2222".
+        val parts = trimmed.split(Regex("\\s+"))
+        if (parts.size == 2 && parts[1].toIntOrNull() != null) {
+            trimmed = "${parts[0]}:${parts[1]}"
+        } else if (parts.size == 3 && parts[1] == "-p" && parts[2].toIntOrNull() != null) {
+            trimmed = "${parts[0]}:${parts[2]}"
+        }
+
+        val at = trimmed.lastIndexOf('@')
+        if (at <= 0 || at >= trimmed.length - 1) {
+            return null
+        }
+
+        val username = trimmed.substring(0, at)
+        val hostPart = trimmed.substring(at + 1)
+        var host: String
+        var port = 22
+
+        if (hostPart.startsWith("[")) {
+            val end = hostPart.indexOf(']')
+            if (end < 0) {
+                return null
+            }
+            host = hostPart.substring(1, end)
+            val rest = hostPart.substring(end + 1)
+            if (rest.startsWith(":")) {
+                port = rest.substring(1).toIntOrNull() ?: return null
+            } else if (rest.isNotEmpty()) {
+                return null
+            }
+        } else {
+            val firstColon = hostPart.indexOf(':')
+            val lastColon = hostPart.lastIndexOf(':')
+            // A single colon means host:port. Multiple colons are treated as a
+            // bare IPv6 address so that no port was specified.
+            if (firstColon > 0 && firstColon == lastColon) {
+                val portPart = hostPart.substring(lastColon + 1)
+                val parsedPort = portPart.toIntOrNull()
+                if (parsedPort != null) {
+                    host = hostPart.substring(0, lastColon)
+                    port = parsedPort
+                } else {
+                    return null
+                }
+            } else {
+                host = hostPart
+            }
+        }
+
+        if (username.isBlank() || host.isBlank() || port !in 1..65535) {
+            return null
+        }
+        return SshTarget(username, host, port)
+    }
+
     /**
      * Delete a host fingerprint from the known_hosts file
-     * 
+     *
      * @param host The host to delete
+     * @param port The port the host was connected on
      * @return True if the host was found and deleted, false otherwise
      */
-    private fun deleteHostFingerprint(host: String): Boolean {
+    private fun deleteHostFingerprint(host: String, port: Int): Boolean {
         try {
             val jsch = JSch()
             jsch.setKnownHosts(knownHostsFile.absolutePath)
             val hostKeyRepository = jsch.hostKeyRepository
-            
-            // Find the host key to delete
-            val hostKeys = hostKeyRepository.getHostKey()
-            var found = false
-            
-            for (hostKey in hostKeys) {
-                if (hostKey.host == host) {
-                    // Remove the host key
-                    hostKeyRepository.remove(host, hostKey.type)
-                    found = true
-                    break
+
+            val before = hostKeyRepository.getHostKey().size
+            val candidates = setOf(host, "[$host]:$port", "$host:$port")
+            for (candidate in candidates) {
+                try {
+                    hostKeyRepository.remove(candidate, null)
+                } catch (_: Exception) {
                 }
             }
-            
-            return found
+
+            return hostKeyRepository.getHostKey().size < before
         } catch (e: Exception) {
             e.printStackTrace()
             return false
@@ -111,11 +168,15 @@ class Linuxssh : ModInitializer {
                 then(Commands.literal("password").then(
                     Commands.argument("password", StringArgumentType.greedyString()).executes { handlePasswordInput(it.source, StringArgumentType.getString(it, "password")) }
                 ))
+                then(Commands.literal("passphrase").then(
+                    Commands.argument("passphrase", StringArgumentType.greedyString()).executes { handlePassphraseInput(it.source, StringArgumentType.getString(it, "passphrase")) }
+                ))
                 then(Commands.literal("confirm").apply {
                     then(Commands.literal("yes").executes { handleFingerprintConfirmation(it.source, true) })
                     then(Commands.literal("no").executes { handleFingerprintConfirmation(it.source, false) })
                 })
                 then(Commands.literal("key").apply {
+                    then(Commands.literal("list").executes { handleKeyList(it.source) })
                     then(Commands.literal("import").then(
                         Commands.argument("keypath", StringArgumentType.greedyString()).executes { handleKeyImport(it.source, StringArgumentType.getString(it, "keypath")) }
                     ))
@@ -195,6 +256,26 @@ class Linuxssh : ModInitializer {
         return 1
     }
 
+    fun handlePassphraseInput(source: Any, passphrase: String): Int {
+        val player = try {
+            val getPlayerMethod = source.javaClass.getMethod("getPlayer")
+            getPlayerMethod.invoke(source) as? net.minecraft.world.entity.player.Player
+        } catch (e: Exception) {
+            null
+        } ?: return 0
+
+        val passphraseCallback = pendingPassphrases[player.uuid]
+        if (passphraseCallback != null) {
+            passphraseCallback(passphrase)
+            pendingPassphrases.remove(player.uuid)
+            sendFeedback(source, Component.translatable("linuxssh.command.passphrase_received"))
+        } else {
+            sendFeedback(source, Component.translatable("linuxssh.command.not_connected"))
+        }
+
+        return 1
+    }
+
     fun handleKeyImport(source: Any, keyPath: String): Int {
         val player = try {
             val getPlayerMethod = source.javaClass.getMethod("getPlayer")
@@ -205,68 +286,70 @@ class Linuxssh : ModInitializer {
 
         CompletableFuture.runAsync {
             try {
-                val keyFile = File(keyPath)
-                if (!keyFile.exists() || !keyFile.isFile) {
-                    sendFeedback(source, Component.translatable("linuxssh.command.key_import_error", keyPath))
-                    return@runAsync
-                }
+                val imported = SshKeyManager.importKey(player.uuid, keyPath)
+                val privateKey = imported.firstOrNull()
+                    ?: throw IllegalStateException("no key file was imported")
 
-                // Create player-specific directory
-                val playerKeyDir = File(sshKeysDir, player.uuid.toString())
-                if (!playerKeyDir.exists()) {
-                    playerKeyDir.mkdirs()
-                }
+                sendFeedback(
+                    source,
+                    Component.translatable("linuxssh.command.key_imported", privateKey.name)
+                )
 
-                // Validate the key format by trying to add it to JSch
-                val jsch = JSch()
-                try {
-                    // Try to add the key to JSch to validate its format
-                    jsch.addIdentity(keyFile.absolutePath)
-                } catch (e: JSchException) {
-                    // If the key format is invalid, inform the user
-                    val errorMsg = e.message?.let {
-                        if (it.contains("[B@")) {
-                            "invalid privatekey format"
-                        } else {
-                            it
-                        }
-                    } ?: "unknown error"
-                    sendFeedback(source, Component.translatable("linuxssh.command.key_import_error", errorMsg))
-                    return@runAsync
-                }
-
-                // Copy the key file to the player's directory
-                val targetFile = File(playerKeyDir, keyFile.name)
-                keyFile.copyTo(targetFile, overwrite = true)
-
-                sendFeedback(source, Component.translatable("linuxssh.command.key_imported", keyFile.name))
-                
-                // Display the key content for copying and viewing
-                val keyContent = keyFile.readText()
-                sendFeedback(source, Component.translatable("linuxssh.key.imported_content_header"))
-                sendFeedback(source, Component.literal("§a$keyContent"))
-                sendFeedback(source, Component.translatable("linuxssh.key.imported_content_footer"))
-                
-                // If this is a private key, check if there's a corresponding public key
-                if (!keyFile.name.endsWith(".pub")) {
-                    val publicKeyFile = File(keyPath + ".pub")
-                    if (publicKeyFile.exists() && publicKeyFile.isFile) {
-                        // Copy the public key file to the player's directory
-                        val targetPublicFile = File(playerKeyDir, publicKeyFile.name)
-                        publicKeyFile.copyTo(targetPublicFile, overwrite = true)
-                        
-                        // Display the public key content
-                        val publicKeyContent = publicKeyFile.readText()
-                        sendFeedback(source, Component.translatable("linuxssh.key.imported_public_content_header"))
-                        sendFeedback(source, Component.literal("§a$publicKeyContent"))
-                        sendFeedback(source, Component.translatable("linuxssh.key.imported_public_content_footer"))
-                        
-                        sendFeedback(source, Component.translatable("linuxssh.command.key_imported", publicKeyFile.name))
-                    }
+                // The public key is safe to display and is useful for adding
+                // the key to a server's authorized_keys file. The private key
+                // is never echoed into chat.
+                val publicKeyContent = SshKeyManager.readPublicKey(privateKey)
+                if (publicKeyContent != null) {
+                    sendFeedback(source, Component.translatable("linuxssh.key.imported_public_content_header"))
+                    sendFeedback(source, Component.literal("§a$publicKeyContent"))
+                    sendFeedback(source, Component.translatable("linuxssh.key.imported_public_content_footer"))
                 }
             } catch (e: Exception) {
                 sendFeedback(source, Component.translatable("linuxssh.command.key_import_error", e.message ?: ""))
                 e.printStackTrace()
+            }
+        }
+
+        return 1
+    }
+
+    fun handleKeyList(source: Any): Int {
+        val player = try {
+            val getPlayerMethod = source.javaClass.getMethod("getPlayer")
+            getPlayerMethod.invoke(source) as? net.minecraft.world.entity.player.Player
+        } catch (e: Exception) {
+            null
+        } ?: return 0
+
+        CompletableFuture.runAsync {
+            try {
+                val imported = SshKeyManager.listImportedKeys(player.uuid)
+                if (imported.isEmpty()) {
+                    sendFeedback(source, Component.translatable("linuxssh.command.key_list_empty"))
+                } else {
+                    sendFeedback(source, Component.translatable("linuxssh.command.key_list_header"))
+                    imported.take(32).forEach { key ->
+                        sendFeedback(
+                            source,
+                            Component.translatable("linuxssh.command.key_list_entry", key.name)
+                        )
+                    }
+                }
+
+                val local = SshKeyManager.detectLocalKeys()
+                if (local.isEmpty()) {
+                    sendFeedback(source, Component.translatable("linuxssh.command.local_key_list_empty"))
+                } else {
+                    sendFeedback(source, Component.translatable("linuxssh.command.local_key_list_header"))
+                    local.take(32).forEach { key ->
+                        sendFeedback(
+                            source,
+                            Component.translatable("linuxssh.command.key_list_entry", key.name)
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                sendFeedback(source, Component.translatable("linuxssh.command.error", e.message ?: ""))
             }
         }
 
@@ -349,10 +432,7 @@ class Linuxssh : ModInitializer {
         CompletableFuture.runAsync {
             try {
                 // Create player-specific directory
-                val playerKeyDir = File(sshKeysDir, player.uuid.toString())
-                if (!playerKeyDir.exists()) {
-                    playerKeyDir.mkdirs()
-                }
+                val playerKeyDir = SshKeyManager.playerKeyDir(player.uuid)
                 
                 // Define key files
                 val privateKeyFile = File(playerKeyDir, "id_rsa")
@@ -371,12 +451,10 @@ class Linuxssh : ModInitializer {
                 keyPair.dispose()
                 
                 sendFeedback(source, Component.translatable("linuxssh.command.key_generated"))
-                
-                // Display the private key content for copying and viewing
-                val privateKeyContent = privateKeyFile.readText()
-                sendFeedback(source, Component.translatable("linuxssh.key.generated_private_header"))
-                sendFeedback(source, Component.literal("§a$privateKeyContent"))
-                sendFeedback(source, Component.translatable("linuxssh.key.generated_private_footer"))
+                sendFeedback(
+                    source,
+                    Component.translatable("linuxssh.command.key_saved", privateKeyFile.absolutePath)
+                )
                 
                 // Display the public key content for copying and viewing
                 val publicKeyContent = publicKeyFile.readText()
@@ -401,177 +479,113 @@ class Linuxssh : ModInitializer {
             getPlayerMethod.invoke(source) as? net.minecraft.world.entity.player.Player
         } catch (e: Exception) {
             null
+        } ?: return 0
+
+        val target = parseSshTarget(connectionString)
+        if (target == null) {
+            sendFeedback(source, Component.translatable("linuxssh.command.invalid_format"))
+            return 1
         }
 
         // Run SSH operations in a separate thread to avoid blocking the main game thread
         CompletableFuture.runAsync {
             try {
-                // Check if the input is a connection string like "user@host"
-                if (connectionString.contains("@")) {
-                    val parts = connectionString.split("@")
-                    if (parts.size != 2) {
-                        sendFeedback(source, Component.translatable("linuxssh.command.invalid_format"))
-                        return@runAsync
+                activeSessions.remove(player.uuid)?.let { existing ->
+                    try {
+                        if (existing.isConnected) {
+                            existing.disconnect()
+                        }
+                    } catch (_: Exception) {
                     }
+                }
 
-                    val username = parts[0]
-                    val host = parts[1]
+                val config = LinuxsshConfig
+                if (config.deleteHostFingerprint && deleteHostFingerprint(target.host, target.port)) {
+                    sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_deleted", target.host))
+                }
 
-                    // Close existing session if any
-                    player?.let {
-                        activeSessions[it.uuid]?.disconnect()
-                    }
-
-                    // Create new SSH session
-                    val jsch = JSch()
-
-                    // Set known hosts file
+                val jsch = JSch()
+                try {
                     jsch.setKnownHosts(knownHostsFile.absolutePath)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
 
-                    // Add identity (SSH key) if available
-                    player?.let {
-                        val playerKeyDir = File(sshKeysDir, it.uuid.toString())
-                        if (playerKeyDir.exists() && playerKeyDir.isDirectory) {
-                            playerKeyDir.listFiles()?.forEach { keyFile ->
-                                if (keyFile.isFile) {
-                                    try {
-                                        jsch.addIdentity(keyFile.absolutePath)
-                                        sendFeedback(source, Component.translatable("linuxssh.command.key_imported", keyFile.name))
-                                    } catch (e: JSchException) {
-                                        // Clean up error message to avoid displaying byte arrays
-                                        val errorMsg = e.message?.let {
-                                            if (it.contains("[B@")) {
-                                                "invalid privatekey format"
-                                            } else {
-                                                it
-                                            }
-                                        } ?: "unknown error"
-                                        sendFeedback(source, Component.translatable("linuxssh.command.key_import_error", errorMsg))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                // Keys are always tried first when any usable identity exists.
+                // Password authentication is only used as a fallback.
+                val hasIdentities = loadPlayerIdentities(jsch, player, source)
 
-                    // Check if we should delete the host fingerprint
-                    val config = LinuxsshConfig
-                    if (config.deleteHostFingerprint) {
-                        if (deleteHostFingerprint(host)) {
-                            sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_deleted", host))
-                        }
-                    }
-                    
-                    val session = jsch.getSession(username, host, 22)
+                val userInfo = FingerprintUserInfo(source, player.uuid)
+                val displayTarget = "${target.username}@${target.host}:${target.port}"
+                sendFeedback(source, Component.translatable("linuxssh.command.connect", displayTarget))
 
-                    // Configure session to ask for fingerprint confirmation
-                    session.setConfig("StrictHostKeyChecking", "ask")
+                if (hasIdentities) {
+                    val keySession = createSession(jsch, target, userInfo)
+                    keySession.setConfig("PreferredAuthentications", "publickey")
 
-                    // Create a custom UserInfo to handle fingerprint verification and password prompt
-                    val customUserInfo = if (player != null) {
-                        object : UserInfo {
-                            private var passwordStr: String? = null
-
-                            fun setPassword(password: String) {
-                                passwordStr = password
-                            }
-
-                            override fun getPassword(): String? = passwordStr
-                            
-                            override fun promptYesNo(message: String): Boolean {
-                                // Extract fingerprint from message
-                                val fingerprintPromise = CompletableFuture<Boolean>()
-
-                                pendingFingerprints[player.uuid] = { confirmed ->
-                                    fingerprintPromise.complete(confirmed)
-                                }
-
-                                // Format and display the fingerprint message
-                                val formattedMessage = message.replace("\n", " ")
-                                sendFeedback(source, Component.literal("§e$formattedMessage"))
-                                sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_prompt"))
-
-                                // Wait for user confirmation
-                                return try {
-                                    fingerprintPromise.get() // This will block until confirmation is provided
-                                } catch (e: Exception) {
-                                    sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_rejected"))
-                                    pendingFingerprints.remove(player.uuid)
-                                    false
-                                }
-                            }
-                            override fun promptPassword(message: String): Boolean {
-                                // Return true to indicate we'll handle password input
-                                // This allows JSch to proceed with password authentication
-                                return true
-                            }
-                            override fun promptPassphrase(message: String): Boolean = false
-                            override fun getPassphrase(): String? = null
-                            override fun showMessage(message: String) {
-                                sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_prompt"))
-                            }
-                        }
-                    } else null
-
-                    if (customUserInfo != null) {
-                        session.setUserInfo(customUserInfo)
-                    }
-
-                    sendFeedback(source, Component.translatable("linuxssh.command.connect", "$username@$host"))
-
-                    // Check if we should try key authentication first
-                    var authSuccess = false
-                    
-                    if (config.preferKeyAuthentication) {
-                        try {
-                            // Try to connect with key authentication
-                            session.connect(5000) // 5 second timeout for key auth
-                            authSuccess = true
-                            sendFeedback(source, Component.translatable("linuxssh.command.connected", host))
-                        } catch (e: Exception) {
-                            // Key authentication failed, fall back to password
-                            sendFeedback(source, Component.translatable("linuxssh.command.key_auth_failed"))
-                        }
-                    }
-                    
-                    // If key authentication failed or is not preferred, use password
-                    if (!authSuccess && player != null) {
-                        val passwordPromise = CompletableFuture<String>()
-
-                        pendingPasswords[player.uuid] = { password ->
-                            passwordPromise.complete(password)
-                        }
-
-                        sendFeedback(source, Component.translatable("linuxssh.command.password_prompt"))
-
-                        // Set password when provided
-                        try {
-                            val password = passwordPromise.get() // This will block until password is provided
-                            session.setPassword(password)
-                            
-                            // Also set the password in UserInfo to satisfy some authentication requirements
-                            try {
-                                val setPasswordMethod = customUserInfo?.javaClass?.getMethod("setPassword", String::class.java)
-                                setPasswordMethod?.invoke(customUserInfo, password)
-                            } catch (e: Exception) {
-                                // Fallback or ignore if method not found
-                            }
-                            
-                            // Connect with password
-                            session.connect(30000) // 30 second timeout for password auth
-                            authSuccess = true
-                            sendFeedback(source, Component.translatable("linuxssh.command.connected", host))
-                        } catch (e: Exception) {
-                            sendFeedback(source, Component.translatable("linuxssh.command.connection_failed", e.message ?: ""))
-                            pendingPasswords.remove(player.uuid)
+                    try {
+                        // Allow time for the host-key confirmation and for an
+                        // encrypted key's passphrase prompt.
+                        keySession.connect(180000)
+                        if (keySession.isConnected) {
+                            activeSessions[player.uuid] = keySession
+                            sendFeedback(source, Component.translatable("linuxssh.command.connected", displayTarget))
                             return@runAsync
                         }
+                    } catch (e: Exception) {
+                        try {
+                            keySession.disconnect()
+                        } catch (_: Exception) {
+                        }
+                        if (userInfo.fingerprintRejected) {
+                            return@runAsync
+                        }
+                        sendFeedback(source, Component.translatable("linuxssh.command.key_auth_failed"))
                     }
+                }
 
-                    player?.let {
-                        activeSessions[it.uuid] = session
+                if (userInfo.fingerprintRejected) {
+                    return@runAsync
+                }
+
+                val passwordSession = createSession(jsch, target, userInfo)
+                passwordSession.setConfig("PreferredAuthentications", "keyboard-interactive,password")
+
+                val passwordPromise = CompletableFuture<String>()
+                pendingPasswords[player.uuid] = { password ->
+                    if (!passwordPromise.isDone) {
+                        passwordPromise.complete(password)
                     }
-                } else {
-                    sendFeedback(source, Component.translatable("linuxssh.command.invalid_format"))
+                }
+                sendFeedback(source, Component.translatable("linuxssh.command.password_prompt"))
+
+                val password = try {
+                    passwordPromise.get(120, TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                    pendingPasswords.remove(player.uuid)
+                    sendFeedback(source, Component.translatable("linuxssh.command.connection_failed", e.message ?: ""))
+                    return@runAsync
+                }
+                pendingPasswords.remove(player.uuid)
+
+                userInfo.passwordValue = password
+                passwordSession.setPassword(password)
+
+                try {
+                    // The first connection may still need a host-key prompt.
+                    passwordSession.connect(180000)
+                    if (passwordSession.isConnected) {
+                        activeSessions[player.uuid] = passwordSession
+                        sendFeedback(source, Component.translatable("linuxssh.command.connected", displayTarget))
+                    } else {
+                        sendFeedback(source, Component.translatable("linuxssh.command.connection_failed", "not connected"))
+                    }
+                } catch (e: Exception) {
+                    sendFeedback(source, Component.translatable("linuxssh.command.connection_failed", e.message ?: ""))
+                    try {
+                        passwordSession.disconnect()
+                    } catch (_: Exception) {
+                    }
                 }
             } catch (e: Exception) {
                 sendFeedback(source, Component.translatable("linuxssh.command.error", e.message ?: ""))
@@ -580,6 +594,136 @@ class Linuxssh : ModInitializer {
         }
 
         return 1
+    }
+
+    private fun createSession(jsch: JSch, target: SshTarget, userInfo: UserInfo): Session {
+        val session = jsch.getSession(target.username, target.host, target.port)
+        session.setConfig("StrictHostKeyChecking", "ask")
+        session.setUserInfo(userInfo)
+        return session
+    }
+
+    private fun loadPlayerIdentities(
+        jsch: JSch,
+        player: net.minecraft.world.entity.player.Player,
+        source: Any
+    ): Boolean {
+        val result = SshKeyManager.loadIdentities(
+            jsch,
+            player.uuid,
+            LinuxsshConfig.useLocalSshKeys
+        )
+
+        println(
+            "[LinuxSSH] Loaded ${result.loaded.size} SSH identity/identities " +
+                "(${result.localCount()} local), failures=${result.failures.size}"
+        )
+
+        if (result.loaded.isNotEmpty()) {
+            sendFeedback(
+                source,
+                Component.translatable("linuxssh.command.keys_loaded", result.loaded.size)
+            )
+            val localCount = result.localCount()
+            if (localCount > 0) {
+                sendFeedback(
+                    source,
+                    Component.translatable("linuxssh.command.local_keys_loaded", localCount)
+                )
+            }
+        } else {
+            if (LinuxsshConfig.useLocalSshKeys) {
+                println("[LinuxSSH] No local SSH keys found in ${SshKeyManager.localKeyDir()}")
+            }
+            sendFeedback(source, Component.translatable("linuxssh.command.no_keys_found"))
+        }
+
+        result.failures.forEach { failure ->
+            sendFeedback(
+                source,
+                Component.translatable(
+                    "linuxssh.command.key_load_error",
+                    failure.file.name,
+                    failure.message
+                )
+            )
+        }
+
+        return result.loaded.isNotEmpty()
+    }
+
+    private inner class FingerprintUserInfo(
+        private val source: Any,
+        private val playerId: UUID
+    ) : UserInfo {
+        @Volatile
+        var passwordValue: String? = null
+
+        @Volatile
+        var passphraseValue: String? = null
+
+        @Volatile
+        var fingerprintRejected = false
+
+        override fun getPassword(): String? = passwordValue
+
+        override fun promptYesNo(message: String): Boolean {
+            val promise = CompletableFuture<Boolean>()
+            pendingFingerprints[playerId] = { confirmed ->
+                if (!promise.isDone) {
+                    promise.complete(confirmed)
+                }
+            }
+
+            val formatted = message.replace("\n", " ")
+            sendFeedback(source, Component.literal("§e$formatted"))
+            sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_prompt"))
+
+            return try {
+                val confirmed = promise.get(120, TimeUnit.SECONDS)
+                if (!confirmed) {
+                    fingerprintRejected = true
+                }
+                confirmed
+            } catch (e: Exception) {
+                fingerprintRejected = true
+                pendingFingerprints.remove(playerId)
+                sendFeedback(source, Component.translatable("linuxssh.command.fingerprint_rejected"))
+                false
+            }
+        }
+
+        override fun promptPassword(message: String): Boolean = true
+
+        override fun promptPassphrase(message: String): Boolean {
+            val promise = CompletableFuture<String>()
+            pendingPassphrases[playerId] = { value ->
+                if (!promise.isDone) {
+                    promise.complete(value)
+                }
+            }
+
+            val formatted = message.replace("\n", " ")
+            sendFeedback(source, Component.literal("§e$formatted"))
+            sendFeedback(source, Component.translatable("linuxssh.command.passphrase_prompt"))
+
+            return try {
+                passphraseValue = promise.get(120, TimeUnit.SECONDS)
+                true
+            } catch (e: Exception) {
+                pendingPassphrases.remove(playerId)
+                sendFeedback(source, Component.translatable("linuxssh.command.passphrase_timeout"))
+                false
+            }
+        }
+
+        override fun getPassphrase(): String? = passphraseValue
+
+        override fun showMessage(message: String) {
+            if (message.isNotBlank()) {
+                println("[LinuxSSH] $message")
+            }
+        }
     }
 
     fun handleSshCommand(source: Any, command: String): Int {

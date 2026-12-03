@@ -2,6 +2,7 @@ package cn.moerain.linuxssh.client
 
 import cn.moerain.linuxssh.config.LinuxsshConfig
 import cn.moerain.linuxssh.Linuxssh
+import cn.moerain.linuxssh.client.gui.LinuxsshHostStatusScreen
 import cn.moerain.linuxssh.client.gui.LinuxsshTerminalScreen
 import cn.moerain.linuxssh.client.MinecraftBridge
 import com.mojang.brigadier.arguments.StringArgumentType
@@ -12,7 +13,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.components.toasts.SystemToast
-import net.minecraft.commands.CommandSourceStack
 import net.minecraft.network.chat.Component
 import com.mojang.brigadier.builder.LiteralArgumentBuilder.literal
 import com.mojang.brigadier.builder.RequiredArgumentBuilder.argument
@@ -55,16 +55,41 @@ class LinuxsshClient : ClientModInitializer {
                 1
             }
 
+            val hostStatusAction = com.mojang.brigadier.Command<FabricClientCommandSource> { context ->
+                val client = Minecraft.getInstance()
+                val player = client.player
+                if (player != null) {
+                    val session = Linuxssh.activeSessions[player.uuid]
+                    if (session != null && session.isConnected) {
+                        client.execute {
+                            MinecraftBridge.setScreen(client, LinuxsshHostStatusScreen(session))
+                        }
+                    } else {
+                        context.source.sendFeedback(Component.translatable("linuxssh.command.not_connected"))
+                    }
+                }
+                1
+            }
+
             dispatcher.register(
                 literal<FabricClientCommandSource>("ssh").apply {
                     then(literal<FabricClientCommandSource>("window").executes(windowAction))
                     then(literal<FabricClientCommandSource>("windows").executes(windowAction))
+                    then(literal<FabricClientCommandSource>("host").then(
+                        literal<FabricClientCommandSource>("status").executes(hostStatusAction)
+                    ))
+                    then(literal<FabricClientCommandSource>("status").executes(hostStatusAction))
                     then(literal<FabricClientCommandSource>("disconnect").executes { context ->
                         linuxssh.handleDisconnect(context.source)
                     })
                     then(literal<FabricClientCommandSource>("password").then(
                         argument<FabricClientCommandSource, String>("password", StringArgumentType.greedyString()).executes { context ->
                             linuxssh.handlePasswordInput(context.source, StringArgumentType.getString(context, "password"))
+                        }
+                    ))
+                    then(literal<FabricClientCommandSource>("passphrase").then(
+                        argument<FabricClientCommandSource, String>("passphrase", StringArgumentType.greedyString()).executes { context ->
+                            linuxssh.handlePassphraseInput(context.source, StringArgumentType.getString(context, "passphrase"))
                         }
                     ))
                     then(literal<FabricClientCommandSource>("confirm").apply {
@@ -76,6 +101,9 @@ class LinuxsshClient : ClientModInitializer {
                         })
                     })
                     then(literal<FabricClientCommandSource>("key").apply {
+                        then(literal<FabricClientCommandSource>("list").executes { context ->
+                            linuxssh.handleKeyList(context.source)
+                        })
                         then(literal<FabricClientCommandSource>("import").then(
                             argument<FabricClientCommandSource, String>("keypath", StringArgumentType.greedyString()).executes { context ->
                                 linuxssh.handleKeyImport(context.source, StringArgumentType.getString(context, "keypath"))

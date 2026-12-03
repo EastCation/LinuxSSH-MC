@@ -4,12 +4,24 @@
 
 A powerful tool that allows you to manage your Linux PC via SSH in Minecraft as a terminal.
 
+## Screenshots
+
+Host status dashboard, available in English and Chinese:
+
+| English | 中文 |
+| :---: | :---: |
+| ![Host status dashboard in English](docs/img/status-en.png) | ![主机状态仪表盘（中文）](docs/img/status-zh.png) |
+
+The in-game SSH terminal:
+
+![SSH terminal in game](docs/img/SSHWindowIngame.png)
+
 ## Requirements
 
-* Fabric Loader 0.18.3
-* Fabric API v0.140.1+26.1
-* Fabric Language Kotlin v1.13.8+kotlin.2.3.0
-* Minecraft 26.1-snapshot-1
+* Fabric Loader 0.19.5
+* Fabric API v0.160.5+26.3
+* Fabric Language Kotlin v1.14.1+kotlin.2.4.20
+* Minecraft 26.3
 
 ## Security Warning
 
@@ -21,7 +33,8 @@ You can access the mod configuration by clicking the **LinuxSSH Configuration** 
 
 * Manage SSH settings.
 * Manage host fingerprints.
-* Manage SSH keys (Generate, Copy public key, etc.).
+* Manage SSH keys (Import, Generate, Copy public key, etc.).
+* Automatically use private keys from your local `~/.ssh` directory.
 
 ## How to Use?
 
@@ -67,9 +80,41 @@ We provide a command `/ssh` to interact with this mod.
 
    You can type `/ssh disconnect` to disconnect from the Linux PC.
 
-6. Import the public/private key (Under Construction)
+6. Use SSH keys
 
-   We will add the public/private key functionality in the future. You can type `/ssh import [Path]` to import it.
+   By default, the mod automatically loads private keys from your local `~/.ssh`
+   directory (`id_ed25519`, `id_ecdsa`, `id_rsa`, `id_dsa`, plus any
+   `IdentityFile` entries in `~/.ssh/config`). This lets key-only servers work
+   without entering a password.
+
+   You can also import a key into the mod's own key store:
+
+   ```text
+   /ssh key import <path>
+   ```
+
+   Use `/ssh key list` to see imported keys and the local keys that were found.
+   Encrypted keys can be unlocked with `/ssh passphrase <passphrase>` when
+   prompted. The option can be disabled in the configuration screen, where an
+   **Import SSH Key...** button is also available.
+
+7. Open the terminal window
+
+   ```text
+   /ssh window
+   ```
+
+   `/ssh windows` is an alias. The window supports command input, clipboard
+   paste and ANSI colors.
+
+8. Open the host status dashboard
+
+   ```text
+   /ssh status
+   ```
+
+   `/ssh host status` is an alias. The dashboard shows live CPU, memory,
+   network, storage, process and host information.
 
 ## License and Source Code
 
@@ -77,4 +122,4 @@ We provide a command `/ssh` to interact with this mod.
 
 This mod is licensed [under GNU GPLv3](LICENSE.txt).
 
-Source code can be found at [GitHub](https://github.com/NuanRMxi-Lazy-Team/LinuxSSH-MC)
+Source code can be found at [GitHub](https://github.com/EastCation/LinuxSSH-MC)

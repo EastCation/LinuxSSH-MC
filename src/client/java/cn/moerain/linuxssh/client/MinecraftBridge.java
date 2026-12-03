@@ -7,67 +7,38 @@ import net.minecraft.network.chat.Component;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
- * Java bridge using pure reflection to access renamed Minecraft APIs in 26.2-snapshot.
- * No direct references to setScreen or toastManager.
+ * Java bridge that opens screens without tearing down the current world and
+ * uses reflection to access the toast manager across Minecraft API renames.
  */
 public final class MinecraftBridge {
 
     private MinecraftBridge() {}
 
-    // Cache the resolved setScreen method
-    private static volatile Method cachedSetScreenMethod;
     private static volatile Object cachedToastManager;
     private static volatile Method cachedAddToastMethod;
 
     /**
-     * Opens a screen on the given Minecraft client instance.
-     * Uses reflection to find the correct method name.
+     * Opens a screen on the given Minecraft client instance while staying in the
+     * current world.
+     *
+     * <p>In Minecraft 26.3 screen management moved from {@link Minecraft} to
+     * {@code Minecraft.gui}. Calling a method on {@code Minecraft} that merely
+     * accepts a single {@link Screen} is unsafe: {@code clearClientLevel(Screen)}
+     * matches that shape and tears the current world down, which made the SSH
+     * screens exit the save. Always go through {@code gui.setScreen} instead.
      */
     public static void setScreen(Minecraft client, Screen screen) {
+        if (client == null) {
+            return;
+        }
+
         try {
-            if (cachedSetScreenMethod != null) {
-                cachedSetScreenMethod.invoke(client, screen);
-                return;
-            }
-
-            // Try all possible method names
-            String[] candidates = {
-                    "setScreen", "openScreen", "displayScreen", "showScreen",
-                    "setCurrentScreen", "m_91152_", "m_91291_"
-            };
-
-            for (String name : candidates) {
-                try {
-                    Method m = Minecraft.class.getMethod(name, Screen.class);
-                    m.setAccessible(true);
-                    cachedSetScreenMethod = m;
-                    m.invoke(client, screen);
-                    return;
-                } catch (NoSuchMethodException ignored) {
-                }
-            }
-
-            // Last resort: scan all methods that take a single Screen parameter
-            for (Method m : Minecraft.class.getMethods()) {
-                if (m.getParameterCount() == 1
-                        && m.getParameterTypes()[0].isAssignableFrom(Screen.class)
-                        && m.getReturnType() == void.class) {
-                    m.setAccessible(true);
-                    cachedSetScreenMethod = m;
-                    System.out.println("[LinuxSSH] Found screen method via scan: " + m.getName());
-                    m.invoke(client, screen);
-                    return;
-                }
-            }
-
-            System.err.println("[LinuxSSH] Could not find any setScreen method on Minecraft class");
-        } catch (Exception e) {
-            System.err.println("[LinuxSSH] Failed to set screen via reflection");
-            e.printStackTrace();
+            client.gui.setScreen(screen);
+        } catch (Throwable t) {
+            System.err.println("[LinuxSSH] Failed to set screen");
+            t.printStackTrace();
         }
     }
 

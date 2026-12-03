@@ -1,22 +1,20 @@
 package cn.moerain.linuxssh.client.config
 
-import cn.moerain.linuxssh.config.LinuxsshConfig
 import cn.moerain.linuxssh.client.MinecraftBridge
+import cn.moerain.linuxssh.client.gui.ToggleSwitchWidget
+import cn.moerain.linuxssh.config.LinuxsshConfig
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.components.Button
-import net.minecraft.client.gui.components.CycleButton
 import net.minecraft.client.gui.components.toasts.SystemToast
+import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import com.jcraft.jsch.JSch
-import com.jcraft.jsch.KeyPair
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
-import java.io.File
-import java.io.FileOutputStream
 
 /**
- * Simple custom configuration screen for LinuxSSH without Cloth Config
+ * Simple custom configuration screen for LinuxSSH without Cloth Config.
+ *
+ * All boolean options use the compact [i ][ o] switch widget.
+ *
  * @author Celesita
  */
 object LinuxsshConfigScreen {
@@ -24,129 +22,64 @@ object LinuxsshConfigScreen {
     fun create(parent: Screen?): Screen {
         return object : Screen(Component.translatable("linuxssh.config.title")) {
             private val config = LinuxsshConfig
-            private var parentScreen: Screen? = parent
+            private val parentScreen: Screen? = parent
             private var showMessage: String? = null
 
             override fun init() {
                 super.init()
                 this.clearWidgets()
 
-                var y = 40
+                var y = 32
                 val x = this.width / 2 - 150
                 val buttonWidth = 300
                 val buttonHeight = 20
 
-                // Toggle: prefer key authentication
-                addRenderableWidget(
-                    CycleButton.onOffBuilder(config.preferKeyAuthentication)
-                        .create(x, y, buttonWidth, buttonHeight,
-                            Component.translatable("linuxssh.config.option.prefer_key_authentication")
-                        ) { _, value: Boolean ->
-                            config.preferKeyAuthentication = value
-                        }
-                )
-                y += 24
+                fun addToggle(
+                    key: String,
+                    current: Boolean,
+                    onChange: (Boolean) -> Unit
+                ) {
+                    addRenderableWidget(
+                        ToggleSwitchWidget(
+                            x,
+                            y,
+                            buttonWidth,
+                            buttonHeight,
+                            Component.translatable(key),
+                            current,
+                            onChange
+                        )
+                    )
+                    y += 24
+                }
 
-                // Toggle: enable key generation
-                addRenderableWidget(
-                    CycleButton.onOffBuilder(config.enableKeyGeneration)
-                        .create(x, y, buttonWidth, buttonHeight,
-                            Component.translatable("linuxssh.config.option.enable_key_generation")
-                        ) { _, value: Boolean ->
-                            config.enableKeyGeneration = value
-                            this.refreshWidgets()
-                        }
-                )
-                y += 24
+                addToggle("linuxssh.config.option.use_local_ssh_keys", config.useLocalSshKeys) {
+                    config.useLocalSshKeys = it
+                }
+                addToggle("linuxssh.config.option.enable_key_generation", config.enableKeyGeneration) {
+                    config.enableKeyGeneration = it
+                    this.refreshWidgets()
+                }
+                addToggle("linuxssh.config.option.show_public_key_password", config.showPublicKeyPassword) {
+                    config.showPublicKeyPassword = it
+                    this.refreshWidgets()
+                }
+                addToggle("linuxssh.config.option.delete_host_fingerprint", config.deleteHostFingerprint) {
+                    config.deleteHostFingerprint = it
+                }
 
-                // Toggle: show public key
-                addRenderableWidget(
-                    CycleButton.onOffBuilder(config.showPublicKeyPassword)
-                        .create(x, y, buttonWidth, buttonHeight,
-                            Component.translatable("linuxssh.config.option.show_public_key_password")
-                        ) { _, value: Boolean ->
-                            config.showPublicKeyPassword = value
-                            this.refreshWidgets()
-                        }
-                )
-                y += 24
-
-                // Toggle: delete host fingerprint flag
-                addRenderableWidget(
-                    CycleButton.onOffBuilder(config.deleteHostFingerprint)
-                        .create(x, y, buttonWidth, buttonHeight,
-                            Component.translatable("linuxssh.config.option.delete_host_fingerprint")
-                        ) { _, value: Boolean ->
-                            config.deleteHostFingerprint = value
-                        }
-                )
-                y += 28
+                y += 4
 
                 val client = Minecraft.getInstance()
-                val playerUuid = client.player?.uuid?.toString() ?: "unknown"
-                val playerKeyDir = File("config/linuxssh/keys/$playerUuid").apply { if (!exists()) mkdirs() }
-                val privateKeyFile = File(playerKeyDir, "id_rsa")
-                val publicKeyFile = File(playerKeyDir, "id_rsa.pub")
-
-                // Generate keys button
-                if (config.enableKeyGeneration) {
-                    addRenderableWidget(Button.builder(
-                        Component.translatable("linuxssh.config.option.generate_keys")
-                    ) {
-                        try {
-                            val keyPair = KeyPair.genKeyPair(JSch(), KeyPair.RSA, 2048)
-                            FileOutputStream(privateKeyFile).use { fos ->
-                                keyPair.writePrivateKey(fos)
-                            }
-                            FileOutputStream(publicKeyFile).use { fos ->
-                                keyPair.writePublicKey(fos, "")
-                            }
-                            keyPair.dispose()
-                            showMessage = "Keys generated"
-                            this.refreshWidgets()
-                        } catch (e: Exception) {
-                            showMessage = "Failed to generate keys: ${e.message}"
-                            e.printStackTrace()
-                        }
-                    }.bounds(x, y, buttonWidth, buttonHeight).build())
-                    y += 24
-                }
-
-                // Show/copy public key if requested
-                if (publicKeyFile.exists() && config.showPublicKeyPassword) {
-                    val content = try { publicKeyFile.readText() } catch (e: Exception) { "" }
-                    addRenderableWidget(Button.builder(
-                        Component.translatable("linuxssh.config.option.copy_public_key")
-                    ) {
-                        try {
-                            val selection = StringSelection(content)
-                            val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-                            clipboard.setContents(selection, selection)
-                            showMessage = "Public key copied"
-                        } catch (e: Exception) {
-                            showMessage = "Failed to copy: ${e.message}"
-                        }
-                    }.bounds(x, y, buttonWidth, buttonHeight).build())
-                    y += 24
-                }
-
-                // Manage known_hosts: simple clear button
                 addRenderableWidget(Button.builder(
-                    Component.translatable("linuxssh.hostfingerprint.clear_all")
+                    Component.translatable("linuxssh.config.option.manage_keys")
                 ) {
-                    try {
-                        val knownHostsFile = File("config/linuxssh/known_hosts")
-                        if (knownHostsFile.exists()) {
-                            knownHostsFile.writeText("")
-                        }
-                        showMessage = "Known hosts cleared"
-                    } catch (e: Exception) {
-                        showMessage = "Failed to clear: ${e.message}"
-                    }
+                    MinecraftBridge.setScreen(
+                        this.minecraft,
+                        SshKeyManagementScreen.create(this, client.player?.uuid)
+                    )
                 }.bounds(x, y, buttonWidth, buttonHeight).build())
-                y += 28
 
-                // Done button
                 addRenderableWidget(Button.builder(Component.translatable("gui.done")) {
                     LinuxsshConfig.save()
                     showSaveToast()
@@ -155,11 +88,22 @@ object LinuxsshConfigScreen {
             }
 
             private fun refreshWidgets() {
-                // Rebuild the screen to reflect changes
                 this.clearWidgets()
                 this.init()
             }
 
+            override fun extractRenderState(
+                guiGraphics: GuiGraphicsExtractor,
+                mouseX: Int,
+                mouseY: Int,
+                partialTick: Float
+            ) {
+                super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick)
+                guiGraphics.centeredText(this.font, this.title, this.width / 2, 14, 0xFFFFFFFF.toInt())
+                showMessage?.let {
+                    guiGraphics.centeredText(this.font, it, this.width / 2, this.height - 44, 0xFF55FF88.toInt())
+                }
+            }
 
             override fun removed() {
                 LinuxsshConfig.save()

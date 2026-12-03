@@ -5,8 +5,6 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "OptionsScreenMixin",
-    "TitleScreenMixin",
-    "PauseScreenMixin",
     "DebugScreenOverlayMixin"
   ],
   "injectors": {

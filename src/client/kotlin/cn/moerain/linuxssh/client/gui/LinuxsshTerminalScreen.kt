@@ -2,6 +2,7 @@ package cn.moerain.linuxssh.client.gui
 
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.Session
+import com.mojang.blaze3d.platform.InputConstants
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.CharacterEvent
@@ -9,7 +10,6 @@ import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.client.input.PreeditEvent
 import net.minecraft.network.chat.Component
-import org.lwjgl.glfw.GLFW
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.Executors
@@ -29,9 +29,12 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
     private var currentColor = 0xAAAAAA
     private var currentBackground = 0x000000
     private var isBold = false
+    private var isReverse = false
     
     // 添加锁以确保线程安全
     private val terminalLock = Any()
+    // Holds an escape sequence that was split across two network reads.
+    private val pendingInput = StringBuilder()
 
     private var channel: ChannelShell? = null
     private var inputStream: InputStream? = null
@@ -41,6 +44,9 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
 
     override fun init() {
         super.init()
+        // Enable SDL text input so printable key presses reach charTyped().
+        this.minecraft.textInputManager().startTextInput(this)
+        this.minecraft.textInputManager().setTextInputArea(0, 0, this.width, this.height)
         if (channel == null) {
             try {
                 channel = session.openChannel("shell") as ChannelShell
@@ -87,30 +93,63 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         }
     }
 
-    private fun processInput(data: String) {
+    private fun processInput(input: String) {
+        if (input.isEmpty()) {
+            return
+        }
+        val data = if (pendingInput.isEmpty()) input else pendingInput.toString() + input
+        pendingInput.setLength(0)
+
         var i = 0
         while (i < data.length) {
             val char = data[i]
             if (char == '\u001B') {
-                if (i + 1 < data.length && data[i + 1] == '[') {
-                    val mIdx = data.indexOf('m', i + 2)
-                    val cursorEndIdx = findCursorEnd(data, i + 2)
-                    
-                    if (mIdx != -1 && (cursorEndIdx == -1 || mIdx < cursorEndIdx)) {
-                        val codes = data.substring(i + 2, mIdx).split(';')
-                        handleSgr(codes)
-                        i = mIdx + 1
-                        continue
-                    }
-                    
-                    if (cursorEndIdx != -1) {
-                        handleCursor(data.substring(i + 2, cursorEndIdx), data[cursorEndIdx])
-                        i = cursorEndIdx + 1
-                        continue
-                    }
+                if (i + 1 >= data.length) {
+                    pendingInput.append(data, i, data.length)
+                    return
                 }
+                when (data[i + 1]) {
+                    '[' -> {
+                        val csiEnd = findCsiEnd(data, i + 2)
+                        if (csiEnd == -1) {
+                            pendingInput.append(data, i, data.length)
+                            return
+                        }
+                        val params = data.substring(i + 2, csiEnd)
+                        val finalChar = data[csiEnd]
+                        if (finalChar == 'm') {
+                            handleSgr(params)
+                        } else {
+                            handleCursor(params, finalChar)
+                        }
+                        i = csiEnd + 1
+                    }
+                    ']' -> {
+                        // OSC sequence terminated by BEL or ST (ESC \).
+                        var end = -1
+                        var j = i + 2
+                        while (j < data.length) {
+                            if (data[j] == '\u0007') {
+                                end = j
+                                break
+                            }
+                            if (data[j] == '\u001B' && j + 1 < data.length && data[j + 1] == '\\') {
+                                end = j + 1
+                                break
+                            }
+                            j++
+                        }
+                        if (end == -1) {
+                            pendingInput.append(data, i, data.length)
+                            return
+                        }
+                        i = end + 1
+                    }
+                    else -> i += 2
+                }
+                continue
             }
-            
+
             when (char) {
                 '\r' -> cursorX = 0
                 '\n' -> {
@@ -129,8 +168,8 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
                     repeat(spaces) {
                         if (cursorX < columns) {
                             terminalLines[cursorY].setCharAt(cursorX, ' ')
-                            terminalColors[cursorY][cursorX] = currentColor
-                            terminalBackgrounds[cursorY][cursorX] = currentBackground
+                            terminalColors[cursorY][cursorX] = effectiveForeground()
+                            terminalBackgrounds[cursorY][cursorX] = effectiveBackground()
                             cursorX++
                         }
                     }
@@ -139,8 +178,8 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
                     if (char.code in 32..126 || char.code >= 160) {
                         if (cursorX < columns && cursorY < rows) {
                             terminalLines[cursorY].setCharAt(cursorX, char)
-                            terminalColors[cursorY][cursorX] = if (isBold) brighten(currentColor) else currentColor
-                            terminalBackgrounds[cursorY][cursorX] = currentBackground
+                            terminalColors[cursorY][cursorX] = effectiveForeground()
+                            terminalBackgrounds[cursorY][cursorX] = effectiveBackground()
                             cursorX++
                             if (cursorX >= columns) {
                                 cursorX = 0
@@ -158,57 +197,90 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         }
     }
 
-    private fun findCursorEnd(data: String, start: Int): Int {
+    private fun findCsiEnd(data: String, start: Int): Int {
         for (idx in start until data.length) {
-            val c = data[idx]
-            if (c in 'A'..'Z' || c in 'a'..'z') return idx
+            val code = data[idx].code
+            // CSI final byte is in the range 0x40..0x7E ('m', 'H', 'J', 'K', ...).
+            if (code in 0x40..0x7E) return idx
         }
         return -1
     }
 
-    private fun handleSgr(codes: List<String>) {
-        for (code in codes) {
+    private fun handleSgr(params: String) {
+        val codes = if (params.isEmpty()) listOf("0") else params.split(';')
+        var index = 0
+        while (index < codes.size) {
+            val code = codes[index].toIntOrNull() ?: 0
             when (code) {
-                "0", "" -> {
-                    currentColor = 0xAAAAAA
-                    currentBackground = 0x000000
+                0 -> {
+                    currentColor = DEFAULT_FOREGROUND
+                    currentBackground = DEFAULT_BACKGROUND
                     isBold = false
+                    isReverse = false
                 }
-                "1" -> isBold = true
-                "30" -> currentColor = 0x000000
-                "31" -> currentColor = 0xAA0000
-                "32" -> currentColor = 0x00AA00
-                "33" -> currentColor = 0xAA5500
-                "34" -> currentColor = 0x0000AA
-                "35" -> currentColor = 0xAA00AA
-                "36" -> currentColor = 0x00AAAA
-                "37" -> currentColor = 0xAAAAAA
-                "90" -> currentColor = 0x555555
-                "91" -> currentColor = 0xFF5555
-                "92" -> currentColor = 0x55FF55
-                "93" -> currentColor = 0xFFFF55
-                "94" -> currentColor = 0x5555FF
-                "95" -> currentColor = 0xFF55FF
-                "96" -> currentColor = 0x55FFFF
-                "97" -> currentColor = 0xFFFFFF
-                "40" -> currentBackground = 0x000000
-                "41" -> currentBackground = 0xAA0000
-                "42" -> currentBackground = 0x00AA00
-                "43" -> currentBackground = 0xAA5500
-                "44" -> currentBackground = 0x0000AA
-                "45" -> currentBackground = 0xAA00AA
-                "46" -> currentBackground = 0x00AAAA
-                "47" -> currentBackground = 0xAAAAAA
-                "100" -> currentBackground = 0x555555
-                "101" -> currentBackground = 0xFF5555
-                "102" -> currentBackground = 0x55FF55
-                "103" -> currentBackground = 0xFFFF55
-                "104" -> currentBackground = 0x5555FF
-                "105" -> currentBackground = 0xFF55FF
-                "106" -> currentBackground = 0x55FFFF
-                "107" -> currentBackground = 0xFFFFFF
+                1 -> isBold = true
+                7 -> isReverse = true
+                22 -> isBold = false
+                27 -> isReverse = false
+                39 -> currentColor = DEFAULT_FOREGROUND
+                49 -> currentBackground = DEFAULT_BACKGROUND
+                in 30..37 -> currentColor = ANSI_COLORS[code - 30]
+                in 90..97 -> currentColor = ANSI_COLORS[8 + code - 90]
+                in 40..47 -> currentBackground = ANSI_COLORS[code - 40]
+                in 100..107 -> currentBackground = ANSI_COLORS[8 + code - 100]
+                38, 48 -> {
+                    val targetForeground = code == 38
+                    when (codes.getOrNull(index + 1)?.toIntOrNull()) {
+                        5 -> {
+                            val n = codes.getOrNull(index + 2)?.toIntOrNull()
+                            if (n != null) {
+                                val color = color256(n)
+                                if (targetForeground) currentColor = color else currentBackground = color
+                            }
+                            index += 2
+                        }
+                        2 -> {
+                            val r = codes.getOrNull(index + 2)?.toIntOrNull() ?: 0
+                            val g = codes.getOrNull(index + 3)?.toIntOrNull() ?: 0
+                            val b = codes.getOrNull(index + 4)?.toIntOrNull() ?: 0
+                            val color = ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+                            if (targetForeground) currentColor = color else currentBackground = color
+                            index += 4
+                        }
+                    }
+                }
             }
+            index++
         }
+    }
+
+    private fun color256(n: Int): Int {
+        if (n in 0..15) {
+            return ANSI_COLORS[n]
+        }
+        if (n in 16..231) {
+            val value = n - 16
+            val r = value / 36
+            val g = (value % 36) / 6
+            val b = value % 6
+            return (cubeLevel(r) shl 16) or (cubeLevel(g) shl 8) or cubeLevel(b)
+        }
+        if (n in 232..255) {
+            val level = 8 + (n - 232) * 10
+            return (level shl 16) or (level shl 8) or level
+        }
+        return DEFAULT_FOREGROUND
+    }
+
+    private fun cubeLevel(index: Int): Int = if (index == 0) 0 else 55 + index * 40
+
+    private fun effectiveForeground(): Int {
+        val base = if (isReverse) currentBackground else currentColor
+        return if (isBold && !isReverse) brighten(base) else base
+    }
+
+    private fun effectiveBackground(): Int {
+        return if (isReverse) currentColor else currentBackground
     }
 
     private fun brighten(color: Int): Int {
@@ -329,7 +401,8 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
 
     override fun shouldCloseOnEsc(): Boolean = true
 
-    override fun onClose() {
+    override fun removed() {
+        this.minecraft.textInputManager().stopTextInput(this)
         try {
             channel?.disconnect()
             readExecutor.shutdownNow()
@@ -337,51 +410,58 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         } catch (e: Exception) {
             e.printStackTrace()
         }
+        super.removed()
+    }
+
+    override fun onClose() {
         super.onClose()
     }
 
     override fun keyPressed(event: KeyEvent): Boolean {
         this.minecraft.framerateLimitTracker.onInputReceived()
-        val keyCode = resolveReflectively(event, "keyCode", "getKeyCode", "a") as? Int ?: -1
-        val modifiers = resolveReflectively(event, "modifiers", "getModifiers", "c") as? Int ?: 0
 
-        if (modifiers and GLFW.GLFW_MOD_CONTROL != 0 && keyCode == GLFW.GLFW_KEY_V) {
-            val content = this.minecraft.keyboardHandler.clipboard
-            if (content.isNotEmpty()) {
-                sendToSsh(content)
-            }
-            return true
-        }
-
-        if (modifiers and GLFW.GLFW_MOD_CONTROL != 0 && keyCode != -1) {
-            when (keyCode) {
-                GLFW.GLFW_KEY_C -> {
+        if (event.hasControlDown()) {
+            when (event.input()) {
+                InputConstants.KEY_V -> {
+                    val content = this.minecraft.keyboardHandler.clipboard
+                    if (content.isNotEmpty()) {
+                        sendToSsh(content)
+                    }
+                    return true
+                }
+                InputConstants.KEY_C -> {
                     sendToSsh("\u0003")
                     return true
                 }
-                GLFW.GLFW_KEY_D -> {
+                InputConstants.KEY_D -> {
                     sendToSsh("\u0004")
                     return true
                 }
-                GLFW.GLFW_KEY_Z -> {
+                InputConstants.KEY_Z -> {
                     sendToSsh("\u001A")
                     return true
                 }
             }
         }
 
-        if (keyCode != -1 && handleTerminalKeyPressed(keyCode)) return true
-        if (keyCode == GLFW.GLFW_KEY_F3) return true
+        if (handleTerminalKeyPressed(event)) return true
+        if (event.input() == InputConstants.KEY_F3) return true
 
         return super.keyPressed(event)
     }
 
     override fun charTyped(event: CharacterEvent): Boolean {
         this.minecraft.framerateLimitTracker.onInputReceived()
-        val character = resolveReflectively(event, "character", "getCharacter", "a") as? Char ?: '\u0000'
+        // Control shortcuts are handled in keyPressed; don't also send the raw
+        // control codepoint as text.
+        if (this.minecraft.hasControlDown()) {
+            return true
+        }
+        val codepoint = event.codepoint()
 
-        if (character != '\u0000' && character.code != 0) {
-            handleTerminalCharTyped(character)
+        // Printable characters only; control keys are handled by keyPressed().
+        if (codepoint >= 32 && codepoint != 127) {
+            handleTerminalCharTyped(codepoint)
             return true
         }
         return super.charTyped(event)
@@ -391,59 +471,16 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         return super.preeditUpdated(event)
     }
 
-    private fun resolveReflectively(obj: Any, vararg names: String): Any? {
-        val cls = obj.javaClass
-        val simpleName = cls.simpleName
-
-        if (simpleName == "KeyEvent") {
-            for (name in names) {
-                if (name == "keyCode" || name == "getKeyCode" || name == "a") {
-                    val v = resolveSingle(obj, "key", "keyCode", "getKeyCode", "a")
-                    if (v != null) return v
-                }
-                if (name == "modifiers" || name == "getModifiers" || name == "c") {
-                    val v = resolveSingle(obj, "modifiers", "getModifiers", "c")
-                    if (v != null) return v
-                }
-            }
-        } else if (simpleName == "CharacterEvent") {
-            val v = resolveSingle(obj, "codepoint", "character", "getCharacter", "a")
-            if (v is Int) return v.toChar()
-            if (v != null) return v
-        }
-
-        return resolveSingle(obj, *names)
-    }
-
-    private fun resolveSingle(obj: Any, vararg names: String): Any? {
-        val cls = obj.javaClass
-
-        for (name in names) {
-            try {
-                val method = try { cls.getMethod(name) } catch (e: Exception) { cls.getDeclaredMethod(name) }
-                method.isAccessible = true
-                val result = method.invoke(obj)
-                if (result != null) return result
-            } catch (e: Exception) {}
-        }
-
-        for (name in names) {
-            try {
-                val field = cls.getDeclaredField(name)
-                field.isAccessible = true
-                val result = field.get(obj)
-                if (result != null) return result
-            } catch (e: Exception) {}
-        }
-
-        return null
-    }
-
     private fun handleTerminalRender(guiGraphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
-        val charWidth = 9
-        val charHeight = 12
         val titleBarHeight = 15
         val padding = 10
+
+        // Default Minecraft font advances about 6px per character. Shrink the
+        // cell size further only when the GUI is too small for the window.
+        val maxCellWidth = ((this.width - 20 - padding * 2) / columns).coerceAtLeast(3)
+        val maxCellHeight = ((this.height - 20 - padding - titleBarHeight - 5) / rows).coerceAtLeast(6)
+        val charWidth = minOf(BASE_CELL_WIDTH, maxCellWidth)
+        val charHeight = minOf(BASE_CELL_HEIGHT, maxCellHeight)
 
         val windowWidth = columns * charWidth + padding * 2
         val windowHeight = rows * charHeight + padding + titleBarHeight + 5
@@ -500,27 +537,22 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
                     startX_bg = endX_bg
                 }
 
-                // 绘制文本
-                var startX_text = 0
-                while (startX_text < columns) {
-                    val currentChar = line[startX_text]
+                // 绘制文本：逐字符定位，保证等宽对齐
+                for (x in 0 until columns) {
+                    val currentChar = line[x]
                     if (currentChar == ' ') {
-                        startX_text++
                         continue
                     }
 
-                    val currentColor = colors[startX_text]
-                    var endX_text = startX_text + 1
-                    while (endX_text < columns && line[endX_text] != ' ' && colors[endX_text] == currentColor) {
-                        endX_text++
-                    }
-
-                    val textToDraw = line.substring(startX_text, endX_text)
-                    val px = startX + startX_text * charWidth
+                    val px = startX + x * charWidth
                     val py = startY + y * charHeight
-
-                    guiGraphics.text(this.minecraft.font, textToDraw, px, py, 0xFF000000.toInt() or currentColor)
-                    startX_text = endX_text
+                    guiGraphics.text(
+                        this.minecraft.font,
+                        currentChar.toString(),
+                        px,
+                        py,
+                        0xFF000000.toInt() or colors[x]
+                    )
                 }
             }
 
@@ -539,34 +571,16 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
     }
 
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
-        val eventClass = event.javaClass
-        val mouseX = try {
-            val m = eventClass.getMethod("mouseX")
-            m.invoke(event) as Double
-        } catch (e: Exception) {
-            try {
-                val m = eventClass.getMethod("getMouseX")
-                m.invoke(event) as Double
-            } catch (e2: Exception) {
-                0.0
-            }
-        }
-        val mouseY = try {
-            val m = eventClass.getMethod("mouseY")
-            m.invoke(event) as Double
-        } catch (e: Exception) {
-            try {
-                val m = eventClass.getMethod("getMouseY")
-                m.invoke(event) as Double
-            } catch (e2: Exception) {
-                0.0
-            }
-        }
+        val mouseX = event.x()
+        val mouseY = event.y()
 
-        val charWidth = 9
-        val charHeight = 12
         val titleBarHeight = 15
         val padding = 10
+
+        val maxCellWidth = ((this.width - 20 - padding * 2) / columns).coerceAtLeast(3)
+        val maxCellHeight = ((this.height - 20 - padding - titleBarHeight - 5) / rows).coerceAtLeast(6)
+        val charWidth = minOf(BASE_CELL_WIDTH, maxCellWidth)
+        val charHeight = minOf(BASE_CELL_HEIGHT, maxCellHeight)
 
         val windowWidth = columns * charWidth + padding * 2
         val windowHeight = rows * charHeight + padding + titleBarHeight + 5
@@ -589,26 +603,26 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         return super.mouseClicked(event, doubleClick)
     }
 
-    private fun handleTerminalKeyPressed(keyCode: Int): Boolean {
-        when (keyCode) {
-            GLFW.GLFW_KEY_ENTER -> sendToSsh("\r")
-            GLFW.GLFW_KEY_BACKSPACE -> sendToSsh("\b")
-            GLFW.GLFW_KEY_TAB -> sendToSsh("\t")
-            GLFW.GLFW_KEY_ESCAPE -> {
+    private fun handleTerminalKeyPressed(event: KeyEvent): Boolean {
+        when (event.input()) {
+            InputConstants.KEY_RETURN, InputConstants.KEY_NUMPADENTER -> sendToSsh("\r")
+            InputConstants.KEY_BACKSPACE -> sendToSsh("\b")
+            InputConstants.KEY_TAB -> sendToSsh("\t")
+            InputConstants.KEY_ESCAPE -> {
                 this.onClose()
                 return true
             }
-            GLFW.GLFW_KEY_UP -> sendToSsh("\u001B[A")
-            GLFW.GLFW_KEY_DOWN -> sendToSsh("\u001B[B")
-            GLFW.GLFW_KEY_RIGHT -> sendToSsh("\u001B[C")
-            GLFW.GLFW_KEY_LEFT -> sendToSsh("\u001B[D")
+            InputConstants.KEY_UP -> sendToSsh("\u001B[A")
+            InputConstants.KEY_DOWN -> sendToSsh("\u001B[B")
+            InputConstants.KEY_RIGHT -> sendToSsh("\u001B[C")
+            InputConstants.KEY_LEFT -> sendToSsh("\u001B[D")
             else -> return false
         }
         return true
     }
 
-    private fun handleTerminalCharTyped(codePoint: Char) {
-        sendToSsh(codePoint.toString())
+    private fun handleTerminalCharTyped(codePoint: Int) {
+        sendToSsh(String(Character.toChars(codePoint)))
     }
 
     private fun sendToSsh(data: String) {
@@ -623,4 +637,20 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
     }
 
     override fun isPauseScreen(): Boolean = false
+
+    override fun isInGameUi(): Boolean = true
+
+    private companion object {
+        private const val DEFAULT_FOREGROUND = 0xAAAAAA
+        private const val DEFAULT_BACKGROUND = 0x000000
+        private const val BASE_CELL_WIDTH = 6
+        private const val BASE_CELL_HEIGHT = 9
+
+        private val ANSI_COLORS = intArrayOf(
+            0x000000, 0xAA0000, 0x00AA00, 0xAA5500,
+            0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
+            0x555555, 0xFF5555, 0x55FF55, 0xFFFF55,
+            0x5555FF, 0xFF55FF, 0x55FFFF, 0xFFFFFF
+        )
+    }
 }
