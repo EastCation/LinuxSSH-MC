@@ -1,5 +1,35 @@
 # 更新日志 (What's New)
 
+## 版本 1.9.1 (2026-12-03)
+
+### 版本升级
+- Minecraft 升级至 26.3
+- Fabric Loader 升级至 0.19.5
+- Fabric API 升级至 0.160.5+26.3
+- Fabric Language Kotlin 升级至 1.14.1+kotlin.2.4.20
+- 新增 JSch 0.2.17 依赖，用于 SSH 密钥认证
+
+### 新功能
+- **本机 SSH 密钥**：自动扫描 `~/.ssh` 中的 `id_ed25519`、`id_ecdsa`、`id_rsa`、`id_dsa`，并读取 `~/.ssh/config` 中的 `IdentityFile`。仅允许密钥登录的服务器无需输入密码即可连接
+- **密钥管理**：新增 `/ssh key import <路径>`、`/ssh key list`、`/ssh key generate`；配置界面新增“管理 SSH 密钥...”和密钥导入界面
+- **加密私钥**：连接时在聊天栏提示输入口令，使用 `/ssh passphrase <口令>` 解锁
+- **主机状态面板**：新增 `/ssh status`（别名 `/ssh host status`），显示实时 CPU、内存、网络流量、磁盘存储、进程和主机信息；网络接口可点击切换
+- **终端窗口**：新增 `/ssh window`（别名 `/ssh windows`），支持命令输入、Enter/Backspace/Tab/Esc/方向键、Ctrl 组合键、剪贴板粘贴和 ANSI 颜色
+
+### 改进
+- 连接时始终优先尝试密钥认证，失败后才回退到密码认证
+- 移除旧的“优先使用密钥认证”开关，避免旧配置意外禁用密钥功能
+- 私钥内容不再输出到聊天栏，仅显示可公开的公钥
+- 导入的密钥保存在 `config/linuxssh/keys`，在 POSIX 系统上自动设置 `600` 权限
+- 重构配置界面，新增开关组件与密钥管理入口
+- 补全中英文语言文件
+- README 新增主机状态面板截图和密钥使用说明，重写损坏的中文 README
+
+### 修复
+- 修复游戏内界面打开判断，确保终端和状态面板正常显示
+- 修复 `~/.ssh/config` 中相对路径 `IdentityFile` 的解析
+- 修复旧配置文件缺少新字段时的加载兼容问题
+
 ## 版本 1.8-Milestone-1 (2026-05-11)
 
 ### 版本升级
@@ -16,7 +46,7 @@
 - 标题屏幕（Title Screen）新增 SSH 配置入口按钮，与暂停屏幕按钮位置一致
 - `PauseScreenMixin` 在暂停菜单中添加 SSH 配置入口按钮
 
-![新功能演示](docs/img/SSHWindowInGame.png)
+![新功能演示](docs/img/SSHWindowIngame.png)
 
 ### 改进
 - SSH 终端屏幕（`LinuxsshTerminalScreen`）增加线程安全锁（`terminalLock`），防止读写操作并发冲突
