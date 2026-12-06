@@ -9,7 +9,6 @@ import net.minecraft.commands.Commands
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.network.chat.Component
 import net.minecraft.server.commands.ServerPackCommand
-import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
@@ -17,12 +16,11 @@ import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.KeyPair
 import cn.moerain.linuxssh.config.LinuxsshConfig
+import cn.moerain.linuxssh.ssh.SshCommandExecutor
 import cn.moerain.linuxssh.ssh.SshKeyManager
 import cn.moerain.linuxssh.util.ColorUtil
-import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStreamReader
 import java.util.*
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -744,26 +742,34 @@ class Linuxssh : ModInitializer {
                     return@runAsync
                 }
 
-                // Execute the command
-                val channel = session.openChannel("exec") as ChannelExec
-                channel.setCommand(command)
+                val userInfo = session.userInfo as? FingerprintUserInfo
+                val result = SshCommandExecutor.execute(
+                    session = session,
+                    command = command,
+                    sudoPassword = userInfo?.passwordValue,
+                    onStdout = { line ->
+                        val formatted = ColorUtil.formatAnsiToMinecraft(line)
+                        sendFeedback(source, Component.literal(formatted))
+                    },
+                    onStderr = { line ->
+                        val formatted = ColorUtil.formatAnsiToMinecraft(line)
+                        sendFeedback(source, Component.literal("§c$formatted"))
+                    }
+                )
 
-                // Get command output
-                val inputStream = channel.inputStream
-                // Use UTF-8 encoding to properly handle Chinese and other non-Latin characters
-                val reader = BufferedReader(InputStreamReader(inputStream, "UTF-8"))
-
-                channel.connect()
-
-                // Read and display output
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val currentLine = line ?: ""
-                    val formattedLine = ColorUtil.formatAnsiToMinecraft(currentLine)
-                    sendFeedback(source, Component.literal(formattedLine))
+                if (result.sudoPasswordMissing) {
+                    sendFeedback(
+                        source,
+                        Component.translatable("linuxssh.command.sudo_password_missing")
+                    )
                 }
 
-                channel.disconnect()
+                if (result.exitStatus != 0 && result.exitStatus != -1) {
+                    sendFeedback(
+                        source,
+                        Component.translatable("linuxssh.command.exit_status", result.exitStatus)
+                    )
+                }
             } catch (e: Exception) {
                 sendFeedback(source, Component.translatable("linuxssh.command.error", e.message ?: ""))
                 e.printStackTrace()

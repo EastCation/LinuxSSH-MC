@@ -76,6 +76,13 @@ We provide a command `/ssh` to interact with this mod.
    /ssh command apt install xfce4 xfce4-goodies fonts-wqy* fastfetch -qq -y
    ```
 
+   Commands with arguments are passed through verbatim. Both stdout and
+   stderr are shown, along with the exit status. If the session was opened with
+   a password, `sudo` commands automatically use it, for example
+   `/ssh command sudo apt update`. With key-only authentication, run sudo
+   commands in the terminal window (`/ssh window`) instead. Interactive
+   programs such as `top`, `htop` or `nano` should also be started there.
+
 5. Disconnect
 
    You can type `/ssh disconnect` to disconnect from the Linux PC.

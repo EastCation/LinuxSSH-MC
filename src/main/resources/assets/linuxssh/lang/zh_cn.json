@@ -27,6 +27,8 @@
   "linuxssh.command.no_keys_found": "§e未找到可用的 SSH 密钥，将使用密码认证。",
   "linuxssh.command.key_load_error": "§c无法加载密钥 %s：%s",
   "linuxssh.command.command_output": "%s",
+  "linuxssh.command.exit_status": "§7命令退出码：%s",
+  "linuxssh.command.sudo_password_missing": "§e此命令需要 sudo 密码，但当前会话没有可用密码。请使用终端窗口（/ssh window）执行，或配置免密 sudo。",
   "linuxssh.command.error": "§c错误：%s",
   "linuxssh.command.connection_failed": "§c连接失败：%s",
   "linuxssh.command.key_generation_disabled": "§c密钥生成在配置中已禁用。",

@@ -25,6 +25,8 @@
   "linuxssh.command.no_keys_found": "§eNo usable SSH keys found; falling back to password authentication.",
   "linuxssh.command.key_load_error": "§cCould not load key %s: %s",
   "linuxssh.command.command_output": "%s",
+  "linuxssh.command.exit_status": "§7Command exited with status %s",
+  "linuxssh.command.sudo_password_missing": "§eThis command needs a sudo password, but none is available for this session. Run it in the terminal window (/ssh window) or configure passwordless sudo.",
   "linuxssh.command.error": "§cError: %s",
   "linuxssh.command.connection_failed": "§cConnection failed: %s",
   "linuxssh.command.key_generation_disabled": "§cKey generation is disabled in the configuration.",

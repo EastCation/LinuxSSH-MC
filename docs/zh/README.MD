@@ -76,6 +76,8 @@
    /ssh command apt install xfce4 xfce4-goodies fonts-wqy* fastfetch -qq -y
    ```
 
+   带参数的命令会原样传递。模组会同时显示 stdout、stderr 和命令退出码。如果连接时使用了密码登录，`sudo` 命令会自动使用该密码，例如 `/ssh command sudo apt update`；仅使用密钥登录时，请在终端窗口（`/ssh window`）中执行 sudo 命令。`top`、`htop`、`nano` 等交互式程序也应在终端窗口中运行。
+
 5. 断开连接
 
    输入 `/ssh disconnect` 断开与 Linux 电脑的连接。
