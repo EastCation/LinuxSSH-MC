@@ -1,5 +1,19 @@
 # 更新日志 (What's New)
 
+## 版本 1.9.3 (2026-12-09)
+
+### 版本升级
+- Minecraft 升级至 26.4
+- Fabric Loader 升级至 0.20.1
+- Fabric API 升级至 0.169.2+26.4
+- Fabric Loom 升级至 1.19.7，Gradle 升级至 9.9.3
+
+### 适配
+- 适配 26.4 全新的界面渲染接口 `GuiGraphicsExtractor`：屏幕与控件改用 `extractRenderState` / `extractWidgetRenderState`
+- 适配 26.4 重写的 F3 调试屏幕（`DebugScreenEntry`）系统，继续在调试界面显示 SSH 主机状态
+- 适配 26.4 的 Toast 管理器位置变更（`Gui.toastManager()`）
+- 适配 26.4 选项界面两列布局，LinuxSSH 配置按钮自动放入下一个空位
+
 ## 版本 1.9.2 (2026-12-06)
 
 ### 修复

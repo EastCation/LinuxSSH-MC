@@ -39,12 +39,7 @@ class ToggleSwitchWidget(
             .append(Component.literal(if (value) "  [ o]" else "  [i ]"))
     }
 
-    override fun extractWidgetRenderState(
-        guiGraphics: GuiGraphicsExtractor,
-        mouseX: Int,
-        mouseY: Int,
-        partialTick: Float
-    ) {
+    override fun extractWidgetRenderState(guiGraphics: GuiGraphicsExtractor) {
         val background = when {
             !active -> 0xFF202020.toInt()
             isHovered() -> 0xFF3A3F4A.toInt()

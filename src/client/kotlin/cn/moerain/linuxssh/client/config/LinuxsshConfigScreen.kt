@@ -92,13 +92,8 @@ object LinuxsshConfigScreen {
                 this.init()
             }
 
-            override fun extractRenderState(
-                guiGraphics: GuiGraphicsExtractor,
-                mouseX: Int,
-                mouseY: Int,
-                partialTick: Float
-            ) {
-                super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick)
+            override fun extractRenderState(guiGraphics: GuiGraphicsExtractor) {
+                super.extractRenderState(guiGraphics)
                 guiGraphics.centeredText(this.font, this.title, this.width / 2, 14, 0xFFFFFFFF.toInt())
                 showMessage?.let {
                     guiGraphics.centeredText(this.font, it, this.width / 2, this.height - 44, 0xFF55FF88.toInt())

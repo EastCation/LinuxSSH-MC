@@ -18,10 +18,10 @@
 
 ## 系统要求
 
-* Fabric Loader 0.19.5
-* Fabric API v0.160.5+26.3
+* Fabric Loader 0.20.1
+* Fabric API v0.169.2+26.4
 * Fabric Language Kotlin v1.14.1+kotlin.2.4.20
-* Minecraft 26.3
+* Minecraft 26.4
 
 ## 安全警告
 

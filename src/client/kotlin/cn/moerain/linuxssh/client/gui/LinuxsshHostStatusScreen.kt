@@ -51,16 +51,11 @@ class LinuxsshHostStatusScreen(private val session: Session) :
 
     override fun shouldCloseOnEsc(): Boolean = true
 
-    override fun extractRenderState(
-        guiGraphics: GuiGraphicsExtractor,
-        mouseX: Int,
-        mouseY: Int,
-        partialTick: Float
-    ) {
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick)
+    override fun extractRenderState(guiGraphics: GuiGraphicsExtractor) {
+        super.extractRenderState(guiGraphics)
 
         val rect = windowRect()
-        drawWindow(guiGraphics, rect, mouseX, mouseY)
+        drawWindow(guiGraphics, rect, guiGraphics.mouseX(), guiGraphics.mouseY())
 
         val snapshot = sampler.current()
         val contentX = rect.x1 + 10

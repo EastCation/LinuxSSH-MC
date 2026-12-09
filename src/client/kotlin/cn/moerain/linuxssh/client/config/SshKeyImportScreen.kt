@@ -91,13 +91,8 @@ private class SshKeyImportScreenImpl(
         }
     }
 
-    override fun extractRenderState(
-        guiGraphics: GuiGraphicsExtractor,
-        mouseX: Int,
-        mouseY: Int,
-        partialTick: Float
-    ) {
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick)
+    override fun extractRenderState(guiGraphics: GuiGraphicsExtractor) {
+        super.extractRenderState(guiGraphics)
         guiGraphics.centeredText(
             this.font,
             this.title,

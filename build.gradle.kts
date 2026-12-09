@@ -9,7 +9,7 @@ val kotlin_loader_version: String by project
 
 plugins {
     kotlin("jvm") version "2.3.20"
-    id("net.fabricmc.fabric-loom") version "1.16.2"
+    id("net.fabricmc.fabric-loom") version "1.19.7"
     id("maven-publish")
     id("com.modrinth.minotaur") version "2.8.7"
     id("com.matthewprenger.cursegradle") version "1.4.0"
@@ -138,7 +138,7 @@ githubRelease {
     )
 
     // 2. 仓库信息
-    owner.set("NuanRMxi-Lazy-Team")
+    owner.set("EastCation")
     repo.set("LinuxSSH-MC")
 
 

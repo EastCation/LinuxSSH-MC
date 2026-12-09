@@ -393,10 +393,9 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         }
     }
 
-    // 使用正确的渲染方法 render 而不是 extractRenderState
-    override fun extractRenderState(guiGraphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick)
-        handleTerminalRender(guiGraphics, mouseX, mouseY, partialTick)
+    override fun extractRenderState(guiGraphics: GuiGraphicsExtractor) {
+        super.extractRenderState(guiGraphics)
+        handleTerminalRender(guiGraphics)
     }
 
     override fun shouldCloseOnEsc(): Boolean = true
@@ -471,7 +470,7 @@ class LinuxsshTerminalScreen(private val session: Session) : Screen(Component.tr
         return super.preeditUpdated(event)
     }
 
-    private fun handleTerminalRender(guiGraphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
+    private fun handleTerminalRender(guiGraphics: GuiGraphicsExtractor) {
         val titleBarHeight = 15
         val padding = 10
 

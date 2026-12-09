@@ -55,9 +55,13 @@ public abstract class OptionsScreenMixin extends Screen {
             )
         ).width(Button.DEFAULT_WIDTH).build();
 
-        // The vanilla options grid always uses four columns. There are eleven
-        // vanilla entries, so row 2 / column 3 is the next free cell.
-        grid.addChild(sshSettings, 2, 3);
+        // Minecraft 26.4 lays the vanilla options out in a two-column grid.
+        // Count the existing cells and append into the next free slot instead
+        // of hardcoding a row/column pair that shifts between versions.
+        final int[] cellCount = {0};
+        grid.visitChildren(element -> cellCount[0]++);
+        final int columns = 2;
+        grid.addChild(sshSettings, cellCount[0] / columns, cellCount[0] % columns);
         this.addRenderableWidget(sshSettings);
         this.layout.arrangeElements();
     }

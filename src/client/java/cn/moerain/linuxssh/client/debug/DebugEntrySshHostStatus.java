@@ -8,9 +8,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.Component;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.client.gui.components.debug.DebugGroups;
+import net.minecraft.client.gui.components.debug.DebugScreenDisplayer;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -85,72 +84,14 @@ public class DebugEntrySshHostStatus {
         }
     }
 
-    public void display(Object displayer, @Nullable Level serverOrClientLevel, @Nullable LevelChunk clientChunk, @Nullable LevelChunk serverChunk) {
-        Minecraft minecraft = getMinecraft();
-        if (minecraft == null || minecraft.player == null) {
-            return;
-        }
-
-        UUID uuid = minecraft.player.getUUID();
-        Session session = Linuxssh.activeSessions.get(uuid);
-
-        if (session == null || !session.isConnected()) {
-            return;
-        }
-
-        // Try using Reflection to find the add method in DebugScreenDisplayer if it's not simply 'add'
-        safeAddLine(displayer, Component.literal("SSH Host Status: connected"));
-
-        CachedStatus status = cachedStatus;
-        if (status.isExpired()) {
-            maybeRefreshAsync(session);
-        }
-
-        if (status.host != null && !status.host.isBlank()) {
-            safeAddLine(displayer, Component.literal("  Host: " + status.host));
-        }
-
-        if (status.username != null && !status.username.isBlank()) {
-            safeAddLine(displayer, Component.literal("  User: " + status.username));
-        }
-
-        if (status.cpu != null && !status.cpu.isBlank()) {
-            safeAddLine(displayer, Component.literal("  CPU: " + status.cpu));
-        } else {
-            safeAddLine(displayer, Component.literal("  CPU: collecting..."));
-        }
-
-        if (status.memory != null && !status.memory.isBlank()) {
-            safeAddLine(displayer, Component.literal("  Mem: " + status.memory));
-        } else {
-            safeAddLine(displayer, Component.literal("  Mem: collecting..."));
-        }
-
-        if (status.disk != null && !status.disk.isBlank()) {
-            safeAddLine(displayer, Component.literal("  Disk: " + status.disk));
-        } else {
-            safeAddLine(displayer, Component.literal("  Disk: collecting..."));
-        }
-
-        if (status.load != null && !status.load.isBlank()) {
-            safeAddLine(displayer, Component.literal("  Load: " + status.load));
-        }
-
-        if (status.updatedAtMs > 0L) {
-            long ageSec = Math.max(0L, (System.currentTimeMillis() - status.updatedAtMs) / 1000L);
-            safeAddLine(displayer, Component.literal("  Updated: " + ageSec + "s ago"));
-        }
-    }
-
-    private void safeAddLine(Object displayer, Component line) {
-        // Probe for common method names in DebugScreenDisplayer
-        String[] methodNames = {"add", "addLine", "addText"};
-        for (String name : methodNames) {
-            try {
-                Method m = displayer.getClass().getMethod(name, Component.class);
-                m.invoke(displayer, line);
-                return;
-            } catch (Throwable ignored) {}
+    /**
+     * Appends the SSH status block to the F3 debug screen groups.
+     */
+    public static void addToDisplayer(DebugScreenDisplayer displayer) {
+        List<String> lines = new ArrayList<>();
+        appendStatusLines(lines);
+        if (!lines.isEmpty()) {
+            displayer.addToGroup(DebugGroups.MISC, lines);
         }
     }
 
